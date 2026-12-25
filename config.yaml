@@ -1,28 +1,28 @@
-# Model to use. Valid short names: tiny, base, small, medium, large-v3, ivrit-ai/whisper-large-v3-ggml.
-# 'ivrit-ai/whisper-large-v3-ggml' is an optimized model from ivrit-ai.
-# You can also provide an absolute path to a local .bin (GGML/GGUF) file.
-#model: large-v3
-model: ivrit-ai/whisper-large-v3-ggml
-
-whisper_models:
-  ivrit-ai/whisper-large-v3-ggml: "https://huggingface.co/ivrit-ai/whisper-large-v3-ggml/resolve/main/ggml-model.bin"
-
-language: auto
+# See --list-profiles. Explicit model and language settings override profile defaults.
+profile: hebrew
+translator: auto    # auto, whisper (multilingual), openai, or none
+# model: /absolute/path/to/whisper.bin
+# language: he
+# whisper_models:
+#   custom: https://example.org/model.bin
 gpu: true
 data_dir: data
 
 # audio
-audio_filter: true   # loudness normalisation + speech bandpass (200–3000 Hz)
+audio_filter: true   # loudness normalisation + 200 Hz high-pass filter
 
 # transcription
 beam_size: 0         # 0 = use whisper internal default (no override); higher values increase hallucination risk
-chunk_size: 300      # size of transcription chunks in seconds (0 = disabled, process fully)
+no_history: true     # disable Whisper conditioning on previously decoded text
+chunk_size: 0        # size of transcription chunks in seconds (0 = disabled, process fully)
 vad: false           # voice activity detection — requires a separate silero VAD model file
-prompt: "hebrew to english"           # optional initial prompt to guide whisper (e.g. domain vocabulary)
+vad_model: data/models/ggml-silero-v6.2.0.bin
+prompt: ""           # optional initial prompt to guide whisper (e.g. domain vocabulary)
 
 # post-processing
-clean: false          # strip hallucination artifacts ([Music], ♪, repeated phrases)
-merge_gap: 1s        # merge consecutive segments with gap ≤ this value
+max_duration: 6s     # adjust reading time and align to speech when Silero is available (0 disables)
+clean: true          # strip hallucination artifacts ([Music], ♪, repeated phrases)
+merge_gap: 0s        # preserve separate dialogue onsets. Set a positive gap to merge cues.
 merge_chars: 80      # max characters per merged segment
 split_chars: 80      # split segments longer than this (0 = disabled)
 fix_overlaps: true   # trim segment end times that overlap the next segment
@@ -44,5 +44,6 @@ llm_refine:
   api_key:  ""
   model:    ""
 
-  chunk_size: 40      # Number of subtitles to process per LLM request
-  prompt: "You are an expert translator and subtitle editor. Translate the following subtitles from {{.SourceLang}} to natural, idiomatic English, while strictly preserving the nuanced context and intended meaning of the source language. Fix spelling and grammar, join short phrases that naturally belong on the same line if possible, adjusting the timestamps accordingly. Do not invent new content, emit chat dialogue, or change the original meaning. Return ONLY the fixed lines in valid SRT format, with no surrounding formatting or code block artifacts."
+  context_bytes: 240000 # source transcript only, leave room for the request and response
+  chunk_size: 16      # Number of subtitles to process per LLM request
+  prompt: "Translate {{.SourceLang}} dialogue into concise, idiomatic English subtitles. Preserve jokes, speaker changes and names. Resolve ambiguous speech using surrounding dialogue. Never invent details or explain the translation."

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -36,9 +37,11 @@ type Manager struct {
 }
 
 func NewManager(dataDir string, customURLs map[string]string) *Manager {
+	urls := maps.Clone(profileURLs)
+	maps.Copy(urls, customURLs)
 	return &Manager{
 		dataDir:    dataDir,
-		customURLs: customURLs,
+		customURLs: urls,
 	}
 }
 

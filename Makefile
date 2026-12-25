@@ -37,6 +37,10 @@ $(WHISPER_SRC):
 	mkdir -p data/whisper-src
 	curl -fL $(WHISPER_URL) -o data/whisper-src/whisper.cpp-$(WHISPER_VERSION).tar.gz
 	tar xzf data/whisper-src/whisper.cpp-$(WHISPER_VERSION).tar.gz -C data/whisper-src/
+	# In 1.8.4 generic_binary_head.glsl already includes rte.glsl for SET_ROWS.
+	# Duplicate RoundingModeRTE declarations break validation with newer glslc.
+	sed -i '/^#include "rte.glsl"$$/c\#ifndef SET_ROWS\n#include "rte.glsl"\n#endif' \
+		$(WHISPER_SRC)/ggml/src/ggml-vulkan/vulkan-shaders/copy_to_quant.comp
 	rm data/whisper-src/whisper.cpp-$(WHISPER_VERSION).tar.gz
 
 $(WHISPER_LIB): $(WHISPER_SRC)
@@ -79,7 +83,7 @@ run: setup
 
 ## test     — run unit tests (does NOT require setup)
 test:
-	go test ./internal/segment/... ./internal/subtitle/... ./internal/translate/... \
+	go test ./internal/segment/... ./internal/subtitle/... ./internal/refine/... \
 	        ./internal/models/... ./internal/audio/... -v
 
 ## clean    — remove bin/ and whisper build artifacts (keeps data/models/)
@@ -94,17 +98,32 @@ clean-all:
 setup-ollama:
 	./scripts/setup-ollama.sh
 
-## setup-llamacpp — download prebuilt llama.cpp Vulkan binary + Qwen2.5 GGUF model
+## setup-llamacpp — download prebuilt llama.cpp Vulkan binary + Qwen3.5 9B GGUF model
 setup-llamacpp:
 	./scripts/setup-llamacpp.sh
+
+LLM_CTX_SIZE ?= 262144
+LLM_DEVICE ?= Vulkan0
+LLM_K_CACHE ?= q8_0
+LLM_V_CACHE ?= q4_0
+LLM_IDLE ?= 10
 
 ## llm-server    — start llama.cpp server on :8080 (run after setup-llamacpp)
 llm-server:
 	LD_LIBRARY_PATH=$(PWD)/data/llama-bin$${LD_LIBRARY_PATH:+:$$LD_LIBRARY_PATH} \
 	data/llama-bin/llama-server \
-		-m data/models/Qwen2.5-7B-Instruct-Q4_K_M.gguf \
-		-ngl 99 --port 8080 --ctx-size 4096
+		-m data/models/Qwen3.5-9B-Q4_K_M.gguf \
+		--host 127.0.0.1 --port 8080 --device $(LLM_DEVICE) --gpu-layers all \
+		--parallel 1 --ctx-size $(LLM_CTX_SIZE) --flash-attn on --ubatch-size 128 \
+		--cache-type-k $(LLM_K_CACHE) --cache-type-v $(LLM_V_CACHE) \
+		--no-mmproj --reasoning off --no-context-shift --sleep-idle-seconds $(LLM_IDLE)
 
 ## help     — print available targets
 help:
 	@grep -E '^##' Makefile | sed 's/## /  /'
+
+## test-whisper — run native transcription tests with WHISPER_TEST_MODEL
+.PHONY: test-whisper
+test-whisper: setup
+	CGO_CFLAGS="$(CGO_CFLAGS_VAL)" CGO_LDFLAGS="$(CGO_LDFLAGS_VAL)" \
+	go test -v ./internal/transcribe/... ./cmd/subgolem/...

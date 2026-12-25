@@ -150,7 +150,10 @@ type PipelineConfig struct {
 	ChunkSize      int
 	Prompt         string
 	BeamSize       int
-	VAD            bool
+	VADModel       string
+	TimingModel    string
+	MaxDuration    time.Duration
+	DisableHistory bool
 	Clean          bool
 	MergeGap       time.Duration // 0 = no merging
 	MergeChars     int
@@ -159,6 +162,8 @@ type PipelineConfig struct {
 	FileIndex      int // 1-based index when processing multiple files (0 = single file)
 	FileCount      int
 	RefinerEnabled bool
+	DirectEnglish  bool
+	ContextBytes   int
 	RefinerBaseURL string
 	RefinerAPIKey  string
 	RefinerModel   string
@@ -410,7 +415,7 @@ func (m tuiModel) View() string {
 	}
 
 	if m.done {
-		b.WriteString("\n" + styleGreen.Render("  ✓  Saved original: "+m.cfg.OutputPath) + "\n")
+		b.WriteString("\n" + styleGreen.Render("  ✓  Saved subtitles: "+m.cfg.OutputPath) + "\n")
 		if m.cfg.RefinerEnabled {
 			ext := filepath.Ext(m.cfg.OutputPath)
 			fixedPath := strings.TrimSuffix(m.cfg.OutputPath, ext) + "_fixed" + ext
@@ -524,14 +529,17 @@ func (m tuiModel) cmdTranscribe() tea.Cmd {
 
 			pcmPath := filepath.Join(cfg.DataDir, "tmp", "audio.pcm")
 
-			t, err := transcribe.NewWhisperTranscriber(mgr.ModelPath(cfg.ModelName), cfg.BeamSize, cfg.VAD, cfg.Prompt, cfg.ChunkSize)
+			t, err := transcribe.NewWhisperTranscriber(mgr.ModelPath(cfg.ModelName), transcribe.WhisperConfig{
+				BeamSize: cfg.BeamSize, VADModel: cfg.VADModel, TimingModel: cfg.TimingModel, Prompt: cfg.Prompt,
+				ChunkSizeSec: cfg.ChunkSize, DisableHistory: cfg.DisableHistory,
+			})
 			if err != nil {
 				close(ch)
 				return stepErrMsg{stepTranscribe, err}
 			}
 			defer t.Close()
 
-			segs, detectedLang, err := t.Transcribe(ctx, pcmPath, cfg.Lang, false, func(pct float32, chunk int, total int) {
+			segs, detectedLang, err := t.Transcribe(ctx, pcmPath, cfg.Lang, cfg.DirectEnglish, func(pct float32, chunk int, total int) {
 				select {
 				case ch <- txProgressMsg{pct, chunk, total}:
 				default:
@@ -546,12 +554,14 @@ func (m tuiModel) cmdTranscribe() tea.Cmd {
 			if cfg.Clean {
 				segs = intsegment.Clean(segs)
 			}
+			intsegment.AlignSpeech(segs, t.Speech)
 			if cfg.MergeGap > 0 {
 				segs = intsegment.Merge(segs, cfg.MergeGap, cfg.MergeChars)
 			}
 			if cfg.SplitChars > 0 {
 				segs = intsegment.Split(segs, cfg.SplitChars)
 			}
+			intsegment.AdjustDuration(segs, cfg.MaxDuration)
 			if cfg.FixOverlaps {
 				segs = intsegment.FixOverlaps(segs)
 			}
@@ -582,19 +592,20 @@ func (m *tuiModel) cmdRefine() tea.Cmd {
 
 	runFn := func() tea.Msg {
 		rCfg := refine.RefineConfig{
-			BaseURL:    cfg.RefinerBaseURL,
-			APIKey:     cfg.RefinerAPIKey,
-			Model:      cfg.RefinerModel,
-			Prompt:     cfg.RefinerPrompt,
-			SourceLang: pipe.sourceLang,
-			Chunk:      cfg.RefinerChunk,
+			BaseURL:      cfg.RefinerBaseURL,
+			APIKey:       cfg.RefinerAPIKey,
+			Model:        cfg.RefinerModel,
+			Prompt:       cfg.RefinerPrompt,
+			SourceLang:   pipe.sourceLang,
+			ContextBytes: cfg.ContextBytes,
+			Chunk:        cfg.RefinerChunk,
 			OnProgress: func(chunk, total int) {
 				rfCh <- rfProgressMsg{chunk: chunk, totalChunks: total}
 			},
 		}
 
 		r := refine.NewLlmRefiner(rCfg)
-		refinedStr, err := r.Refine(context.Background(), pipe.segments)
+		refined, err := r.Refine(context.Background(), pipe.segments)
 		close(rfCh)
 		if err != nil {
 			return stepErrMsg{stepRefine, err}
@@ -606,7 +617,7 @@ func (m *tuiModel) cmdRefine() tea.Cmd {
 			outPath = cfg.OutputPath + "_fixed.srt"
 		}
 
-		if err := os.WriteFile(outPath, []byte(refinedStr), 0644); err != nil {
+		if err := subtitle.WriteSRT(outPath, refined); err != nil {
 			return stepErrMsg{stepRefine, err}
 		}
 

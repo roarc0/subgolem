@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
+	"github.com/roarc0/subgolem/internal/models"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -45,33 +46,44 @@ func newRootCmd() *cobra.Command {
 	cmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default: ./config.yaml)")
 	cmd.Flags().StringArrayP("input", "i", nil, "input video/audio file or directory (repeatable)")
 	cmd.Flags().StringP("output", "o", "", "output SRT file (only valid for single input)")
+	cmd.Flags().Bool("list-profiles", false, "show model profiles and local download status")
+	cmd.Flags().String("profile", "", "transcription profile (see --list-profiles)")
 	cmd.Flags().String("model", "large-v3", "whisper model: tiny|base|small|medium|large-v3")
 	cmd.Flags().String("language", "auto", "source language code (e.g. 'he') or 'auto'")
-	cmd.Flags().String("translator", "whisper", "translation backend: whisper|openai")
+	cmd.Flags().String("translator", "auto", "auto uses llm_refine.enabled, whisper translates directly, openai uses the configured LLM, none keeps source only")
+	cmd.Flags().Int("context-bytes", 0, "maximum bytes of source transcript for translation context (0 disables)")
 	cmd.Flags().Bool("gpu", true, "enable Vulkan GPU acceleration")
 	cmd.Flags().String("data-dir", "data", "directory for models and temp files")
 	cmd.Flags().Bool("audio-filter", true, "apply loudness normalisation and speech bandpass filter (FFmpeg)")
 	cmd.Flags().Int("beam-size", 0, "whisper beam search width (0 = use whisper internal default)")
-	cmd.Flags().Int("chunk-size", 300, "size of transcription chunks in seconds (0 = disabled)")
+	cmd.Flags().Bool("no-history", false, "disable Whisper text history between decoding windows (also disables initial prompt)")
+	cmd.Flags().Int("chunk-size", 0, "size of transcription chunks in seconds (0 = disabled)")
 	cmd.Flags().Bool("vad", false, "enable voice activity detection — requires --vad-model path")
+	cmd.Flags().String("vad-model", "", "path to a whisper.cpp Silero VAD model")
 	cmd.Flags().String("prompt", "", "initial prompt to guide whisper (e.g. domain vocabulary)")
 	cmd.Flags().Bool("clean", true, "strip whisper hallucination artifacts ([Music], ♪, etc.)")
+	cmd.Flags().Duration("max-duration", 6*time.Second, "adjust cue timing and cap display duration (0 keeps original timing)")
 	cmd.Flags().Duration("merge-gap", 1*time.Second, "merge segments closer than this gap (0 = disabled)")
 	cmd.Flags().Int("merge-chars", 80, "max characters per merged segment")
 	cmd.Flags().Int("split-chars", 80, "split segments longer than this (0 = disabled)")
 	cmd.Flags().Bool("fix-overlaps", true, "trim segments whose end time overlaps the next segment")
 
+	viper.BindPFlag("profile", cmd.Flags().Lookup("profile"))
 	viper.BindPFlag("model", cmd.Flags().Lookup("model"))
 	viper.BindPFlag("language", cmd.Flags().Lookup("language"))
+	viper.BindPFlag("llm_refine.context_bytes", cmd.Flags().Lookup("context-bytes"))
 	viper.BindPFlag("translator", cmd.Flags().Lookup("translator"))
 	viper.BindPFlag("gpu", cmd.Flags().Lookup("gpu"))
 	viper.BindPFlag("data_dir", cmd.Flags().Lookup("data-dir"))
 	viper.BindPFlag("audio_filter", cmd.Flags().Lookup("audio-filter"))
 	viper.BindPFlag("beam_size", cmd.Flags().Lookup("beam-size"))
+	viper.BindPFlag("no_history", cmd.Flags().Lookup("no-history"))
 	viper.BindPFlag("chunk_size", cmd.Flags().Lookup("chunk-size"))
 	viper.BindPFlag("vad", cmd.Flags().Lookup("vad"))
+	viper.BindPFlag("vad_model", cmd.Flags().Lookup("vad-model"))
 	viper.BindPFlag("prompt", cmd.Flags().Lookup("prompt"))
 	viper.BindPFlag("clean", cmd.Flags().Lookup("clean"))
+	viper.BindPFlag("max_duration", cmd.Flags().Lookup("max-duration"))
 	viper.BindPFlag("merge_gap", cmd.Flags().Lookup("merge-gap"))
 	viper.BindPFlag("merge_chars", cmd.Flags().Lookup("merge-chars"))
 	viper.BindPFlag("split_chars", cmd.Flags().Lookup("split-chars"))
@@ -127,7 +139,43 @@ func initConfig(cfgFile string) {
 	_ = viper.ReadInConfig()
 }
 
+// A CLI profile supersedes YAML model/language, while explicit flags win.
+func resolveProfile(cmd *cobra.Command) (string, string, error) {
+	model, lang := viper.GetString("model"), viper.GetString("language")
+	if name := viper.GetString("profile"); name != "" {
+		p, err := models.LookupProfile(name)
+		if err != nil {
+			return "", "", err
+		}
+		if !cmd.Flags().Changed("model") && (cmd.Flags().Changed("profile") || !viper.IsSet("model")) {
+			model = p.Model
+		}
+		if !cmd.Flags().Changed("language") && (cmd.Flags().Changed("profile") || !viper.IsSet("language")) {
+			lang = p.Language
+		}
+	}
+
+	return model, lang, nil
+}
+
 func run(cmd *cobra.Command, args []string) error {
+	if list, _ := cmd.Flags().GetBool("list-profiles"); list {
+		mgr := models.NewManager(viper.GetString("data_dir"), viper.GetStringMapString("whisper_models"))
+		fmt.Fprintf(cmd.OutOrStdout(), "%-18s %-5s %-45s %s\n", "PROFILE", "LANG", "MODEL", "STATUS")
+		for _, p := range models.Profiles() {
+			status := "download on first use"
+			if mgr.IsDownloaded(p.Model) {
+				status = "installed"
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%-18s %-5s %-45s %s\n", p.Name, p.Language, p.Model, status)
+		}
+		return nil
+	}
+	model, lang, err := resolveProfile(cmd)
+	if err != nil {
+		return err
+	}
+
 	// Collect inputs from -i flags and positional args.
 	flagInputs, _ := cmd.Flags().GetStringArray("input")
 	inputs := append(flagInputs, args...)
@@ -162,19 +210,33 @@ func run(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("-o is only valid for a single input file")
 	}
 
+	translator := viper.GetString("translator")
+	refineEnabled := viper.GetBool("llm_refine.enabled")
+	switch translator {
+	case "auto":
+	case "openai":
+		refineEnabled = true
+	case "whisper", "none":
+		refineEnabled = false
+	default:
+		return fmt.Errorf("unknown translator %q (use auto, whisper, openai or none)", translator)
+	}
+	if translator == "whisper" && (strings.HasPrefix(model, "ivrit-ai/") || strings.HasPrefix(model, "shayptl/ivrit-")) {
+		return fmt.Errorf("for direct speech translation use --profile multilingual --language he --translator whisper")
+	}
 	// ── LLM refiner backend resolution ──────────────────────────────────────
 	// Each backend has sensible defaults; explicit config fields override them.
 	type backendDefaults struct{ url, key, model string }
 	backendPresets := map[string]backendDefaults{
 		"ollama":   {url: "http://localhost:11434/v1", key: "ollama", model: "qwen2.5:7b"},
-		"llamacpp": {url: "http://localhost:8080/v1", key: "none", model: "Qwen2.5-7B-Instruct-Q4_K_M.gguf"},
+		"llamacpp": {url: "http://localhost:8080/v1", key: "none", model: "Qwen3.5-9B-Q4_K_M.gguf"},
 	}
 	refinerBackend := viper.GetString("llm_refine.backend")
 	if refinerBackend == "" {
 		refinerBackend = "ollama"
 	}
 	preset, ok := backendPresets[refinerBackend]
-	if !ok {
+	if !ok && refineEnabled {
 		return fmt.Errorf("unknown llm_refine.backend %q — valid: ollama, llamacpp", refinerBackend)
 	}
 	refinerURL := viper.GetString("llm_refine.base_url")
@@ -190,6 +252,23 @@ func run(cmd *cobra.Command, args []string) error {
 		refinerModel = preset.model
 	}
 
+	maxDuration := viper.GetDuration("max_duration")
+	if maxDuration < 0 {
+		return fmt.Errorf("--max-duration must be positive or zero")
+	}
+	var vadModel, timingModel string
+	path := viper.GetString("vad_model")
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+		if maxDuration > 0 {
+			timingModel = path
+		}
+		if viper.GetBool("vad") {
+			vadModel = path
+		}
+	} else if viper.GetBool("vad") {
+		return fmt.Errorf("--vad requires a valid Silero file via --vad-model or vad_model, got %q", path)
+	}
+
 	for i, inputPath := range files {
 		out := outputPath
 		if out == "" {
@@ -200,13 +279,16 @@ func run(cmd *cobra.Command, args []string) error {
 		cfg := PipelineConfig{
 			InputPath:      inputPath,
 			OutputPath:     out,
-			ModelName:      viper.GetString("model"),
-			Lang:           viper.GetString("language"),
+			ModelName:      model,
+			Lang:           lang,
 			DataDir:        viper.GetString("data_dir"),
 			AudioFilter:    viper.GetBool("audio_filter"),
 			BeamSize:       viper.GetInt("beam_size"),
 			ChunkSize:      viper.GetInt("chunk_size"),
-			VAD:            viper.GetBool("vad"),
+			DisableHistory: viper.GetBool("no_history"),
+			VADModel:       vadModel,
+			TimingModel:    timingModel,
+			MaxDuration:    maxDuration,
 			Prompt:         viper.GetString("prompt"),
 			Clean:          viper.GetBool("clean"),
 			MergeGap:       viper.GetDuration("merge_gap"),
@@ -215,7 +297,9 @@ func run(cmd *cobra.Command, args []string) error {
 			FixOverlaps:    viper.GetBool("fix_overlaps"),
 			FileIndex:      i + 1,
 			FileCount:      len(files),
-			RefinerEnabled: viper.GetBool("llm_refine.enabled"),
+			RefinerEnabled: refineEnabled,
+			DirectEnglish:  translator == "whisper",
+			ContextBytes:   viper.GetInt("llm_refine.context_bytes"),
 			RefinerBaseURL: refinerURL,
 			RefinerAPIKey:  refinerKey,
 			RefinerModel:   refinerModel,

@@ -2,42 +2,76 @@ package segment
 
 import (
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 )
 
-// artifactRE matches common whisper hallucinations: [Music], (inaudible), ♪, etc.
-var artifactRE = regexp.MustCompile(`(?i)\[[^\]]*\]|\([^)]*\)|[♪♫]`)
+// Only remove known sound labels. Parentheses can also contain real dialogue.
+var artifactRE = regexp.MustCompile(`(?i)(\[(blank_audio|music|applause|laughter|silence|inaudible)\]|\((blank_audio|music|applause|laughter|silence|inaudible)\)|[♪♫])`)
 
-// Clean strips whisper hallucination artifacts, collapses repeated phrases,
-// and drops segments that are empty after cleaning.
 func Clean(segs []Segment) []Segment {
 	out := make([]Segment, 0, len(segs))
 	for _, s := range segs {
-		text := artifactRE.ReplaceAllString(s.Text, "")
-		text = collapseRepeats(strings.TrimSpace(text))
-		if text == "" {
+		words := strings.Fields(ShortenRuns(artifactRE.ReplaceAllString(s.Text, " ")))
+		if len(words) == 0 {
 			continue
 		}
-		s.Text = text
+		s.Text = strings.Join(collapseRepeats(words), " ")
 		out = append(out, s)
 	}
 	return out
 }
 
-// collapseRepeats removes consecutive duplicate phrases separated by whitespace.
-// e.g. "Thank you. Thank you. Thank you." → "Thank you."
-func collapseRepeats(text string) string {
-	if len(text) < 20 {
-		return text
-	}
-	// try every possible phrase length from half the string down to 10 chars
-	for phraseLen := len(text) / 2; phraseLen >= 10; phraseLen-- {
-		phrase := text[:phraseLen]
-		rest := strings.TrimLeft(text[phraseLen:], " \t")
-		if strings.HasPrefix(rest, phrase) {
-			// repeated — keep one copy and recurse for triple+ repeats
-			return collapseRepeats(phrase)
+// Collapse loops of three or more identical phrases, preserving any following
+// dialogue. A single repetition is common in real speech.
+func collapseRepeats(words []string) []string {
+	var out []string
+	for len(words) > 0 {
+		keep, skip := 1, 1
+		for size := 1; size <= len(words)/3; size++ {
+			phrase := words[:size]
+			end := size
+			for end+size <= len(words) && slices.Equal(phrase, words[end:end+size]) {
+				end += size
+			}
+			if end >= 3*size {
+				keep, skip = size, end
+				break
+			}
 		}
+		out = append(out, words[:keep]...)
+		words = words[skip:]
 	}
-	return text
+	return out
+}
+
+// ShortenRuns keeps short exclamations but prevents a stuck decoder from
+// flooding the next translation request with hundreds of identical letters.
+func ShortenRuns(text string) string {
+	letters := []rune(text)
+	out := letters[:0]
+	for len(letters) > 0 {
+		// Also catch transliterations like "Shshsh..." from the English pass.
+		count, width := 1, 1
+		if unicode.IsLetter(letters[0]) || unicode.IsPunct(letters[0]) {
+			for size := 1; size <= 4 && size*8 <= len(letters); size++ {
+				unit := letters[:size]
+				if slices.ContainsFunc(unit, unicode.IsSpace) {
+					break
+				}
+				n := 1
+				for (n+1)*size <= len(letters) && slices.Equal(unit, letters[n*size:(n+1)*size]) {
+					n++
+				}
+				if n >= 8 {
+					count, width = n, size
+					break
+				}
+			}
+		}
+		out = append(out, letters[:min(count, 3)*width]...)
+		letters = letters[count*width:]
+	}
+	return string(out)
 }
