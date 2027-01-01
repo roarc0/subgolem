@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -88,39 +87,6 @@ func newRootCmd() *cobra.Command {
 	viper.BindPFlag("fix_overlaps", cmd.Flags().Lookup("fix-overlaps"))
 
 	return cmd
-}
-
-// muteCLibOutput redirects stdout and stderr fds to /dev/null for the duration
-// of the TUI so that C library diagnostics (whisper, ggml) don't corrupt the display.
-// bubbletea owns its own terminal handle (via /dev/tty) so the TUI is unaffected.
-func muteCLibOutput() func() {
-	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
-	if err != nil {
-		return func() {}
-	}
-	null := int(devNull.Fd())
-
-	savedOut, errOut := syscall.Dup(1)
-	savedErr, errErr := syscall.Dup(2)
-
-	if errOut == nil {
-		syscall.Dup2(null, 1) //nolint:errcheck
-	}
-	if errErr == nil {
-		syscall.Dup2(null, 2) //nolint:errcheck
-	}
-	devNull.Close()
-
-	return func() {
-		if errOut == nil {
-			syscall.Dup2(savedOut, 1) //nolint:errcheck
-			syscall.Close(savedOut)
-		}
-		if errErr == nil {
-			syscall.Dup2(savedErr, 2) //nolint:errcheck
-			syscall.Close(savedErr)
-		}
-	}
 }
 
 func initConfig(cfgFile string) {
@@ -306,7 +272,7 @@ func run(cmd *cobra.Command, args []string) error {
 			WhisperModels:  viper.GetStringMapString("whisper_models"),
 		}
 
-		tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+		tty, err := openTTY()
 		if err != nil {
 			return fmt.Errorf("open tty: %w", err)
 		}

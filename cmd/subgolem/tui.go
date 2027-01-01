@@ -224,7 +224,7 @@ func newTUIModel(cfg PipelineConfig) tuiModel {
 	s.Style = styleBlue
 
 	p := progress.New(
-		progress.WithDefaultGradient(),
+		progress.WithDefaultBlend(),
 		progress.WithWidth(40),
 	)
 

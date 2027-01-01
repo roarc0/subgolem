@@ -1,0 +1,123 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            goos: linux
+            goarch: amd64
+            cmake_flags: ""
+          - os: macos-latest
+            goos: darwin
+            goarch: arm64
+            cmake_flags: ""
+          - os: macos-13
+            goos: darwin
+            goarch: amd64
+            cmake_flags: ""
+          - os: windows-latest
+            goos: windows
+            goarch: amd64
+            cmake_flags: ""
+            ext: .exe
+
+    runs-on: ${{ matrix.os }}
+    env:
+      WHISPER_VERSION: "1.9.6"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Download and build whisper.cpp
+        shell: bash
+        run: |
+          mkdir -p data/whisper-src
+          curl -fL "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v${WHISPER_VERSION}.tar.gz" \
+            -o data/whisper-src/whisper.tar.gz
+          tar xzf data/whisper-src/whisper.tar.gz -C data/whisper-src/
+          rm data/whisper-src/whisper.tar.gz
+
+          WSRC="data/whisper-src/whisper.cpp-${WHISPER_VERSION}"
+          WBUILD="${WSRC}/build"
+
+          cmake -S "$WSRC" -B "$WBUILD" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DWHISPER_BUILD_TESTS=OFF \
+            -DWHISPER_BUILD_EXAMPLES=OFF \
+            ${{ matrix.cmake_flags }}
+          cmake --build "$WBUILD" --config Release -j$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
+
+      - name: Create go.work
+        shell: bash
+        run: |
+          go work init . "data/whisper-src/whisper.cpp-${WHISPER_VERSION}/bindings/go"
+
+      - name: Build binary
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "1"
+        run: |
+          WSRC="data/whisper-src/whisper.cpp-${WHISPER_VERSION}"
+          WBUILD="${WSRC}/build"
+
+          export CGO_CFLAGS="-I${PWD}/${WSRC}/include -I${PWD}/${WSRC}/ggml/include"
+          export CGO_LDFLAGS="-L${PWD}/${WBUILD}/src -L${PWD}/${WBUILD}/ggml/src -lwhisper -lggml -lggml-base -lggml-cpu -lstdc++ -lm"
+
+          # Add -fopenmp on Linux
+          if [ "${{ matrix.goos }}" = "linux" ]; then
+            export CGO_LDFLAGS="${CGO_LDFLAGS} -fopenmp"
+          fi
+
+          mkdir -p bin
+          go build -trimpath -ldflags="-s -w" -o "bin/subgolem${{ matrix.ext }}" ./cmd/subgolem/
+
+      - name: Package
+        shell: bash
+        run: |
+          ARCHIVE="subgolem-${{ github.ref_name }}-${{ matrix.goos }}-${{ matrix.goarch }}"
+          mkdir -p "dist/${ARCHIVE}"
+          cp "bin/subgolem${{ matrix.ext }}" "dist/${ARCHIVE}/"
+          cp README.md "dist/${ARCHIVE}/" 2>/dev/null || true
+          cp config.yaml "dist/${ARCHIVE}/" 2>/dev/null || true
+
+          cd dist
+          if [ "${{ matrix.goos }}" = "windows" ]; then
+            7z a "${ARCHIVE}.zip" "${ARCHIVE}/"
+          else
+            tar czf "${ARCHIVE}.tar.gz" "${ARCHIVE}/"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: subgolem-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/subgolem-*.*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
