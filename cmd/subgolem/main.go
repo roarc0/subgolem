@@ -8,9 +8,7 @@ import (
 	"syscall"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
+	tea "charm.land/bubbletea/v2"
 	"github.com/roarc0/subgolem/internal/models"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -312,17 +310,8 @@ func run(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return fmt.Errorf("open tty: %w", err)
 		}
-		// Package-level styles already hold a pointer to the existing default renderer,
-		// so replacing it with SetDefaultRenderer has no effect on them.
-		// Instead, mutate the existing renderer's color profile in-place by detecting
-		// capabilities from /dev/tty before stdout/stderr are redirected to /dev/null.
-		ttyOut := termenv.NewOutput(tty)
-		lipgloss.SetColorProfile(ttyOut.ColorProfile())
-		lipgloss.SetHasDarkBackground(ttyOut.HasDarkBackground())
-
 		restoreFds := muteCLibOutput()
 		p := tea.NewProgram(newTUIModel(cfg),
-			tea.WithAltScreen(),
 			tea.WithInput(tty),
 			tea.WithOutput(tty),
 		)

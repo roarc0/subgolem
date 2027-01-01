@@ -116,11 +116,11 @@ bump-whisper:
     ./scripts/bump-whisper.sh
 
 # Clear all models for re-download
-update-models:
-    ./scripts/update-models.sh
+bump-models:
+    ./scripts/bump-models.sh
 
 # Bump everything: Go deps, whisper, and models
-bump-all: bump-go-deps bump-whisper update-models
+bump-all: bump-go-deps bump-whisper bump-models
 
 # Start llama.cpp server on :8080
 llm-server:

@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/progress"
-	"github.com/charmbracelet/bubbles/spinner"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/progress"
+	"charm.land/bubbles/v2/spinner"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/roarc0/subgolem/internal/audio"
 	"github.com/roarc0/subgolem/internal/models"
@@ -183,12 +183,12 @@ type pipeState struct {
 // ── styles ─────────────────────────────────────────────────────────────────
 
 var (
-	styleDim   = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
-	styleGreen = lipgloss.NewStyle().Foreground(lipgloss.Color("2")).Bold(true)
-	styleRed   = lipgloss.NewStyle().Foreground(lipgloss.Color("1")).Bold(true)
-	styleBlue  = lipgloss.NewStyle().Foreground(lipgloss.Color("4")).Bold(true)
+	styleDim   = lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(240))
+	styleGreen = lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(2)).Bold(true)
+	styleRed   = lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(1)).Bold(true)
+	styleBlue  = lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(4)).Bold(true)
 	styleTitle = lipgloss.NewStyle().Bold(true)
-	styleMeta  = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
+	styleMeta  = lipgloss.NewStyle().Foreground(lipgloss.ANSIColor(245))
 )
 
 // ── TUI model ──────────────────────────────────────────────────────────────
@@ -249,7 +249,7 @@ func (m tuiModel) Init() tea.Cmd {
 func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		if msg.String() == "ctrl+c" || msg.String() == "q" {
 			if m.pipe.cancel != nil {
 				m.pipe.cancel()
@@ -268,7 +268,6 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.total > 0 {
 			m.dlPct = float64(msg.done) / float64(msg.total)
 		} else {
-			// If total known is 0, we treat it as infinite for the bar but we still want to show bytes
 			m.dlPct = 0
 		}
 		progCmd := m.prog.SetPercent(m.dlPct)
@@ -296,8 +295,8 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(progCmd, m.rfCh.wait())
 
 	case progress.FrameMsg:
-		newProg, cmd := m.prog.Update(msg)
-		m.prog = newProg.(progress.Model)
+		var cmd tea.Cmd
+		m.prog, cmd = m.prog.Update(msg)
 		return m, cmd
 
 	case stepDoneMsg:
@@ -323,9 +322,8 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.txCh = make(txProgressCh, 256)
 		}
 		// reset progress bar to 0 for the incoming step
-		progCmd, _ := m.prog.Update(m.prog.SetPercent(0))
-		m.prog = progCmd.(progress.Model)
-		return m, m.cmdForStep(next)
+		resetCmd := m.prog.SetPercent(0)
+		return m, tea.Batch(resetCmd, m.cmdForStep(next))
 
 	case stepErrMsg:
 		m.steps[msg.idx].status = statusFailed
@@ -336,7 +334,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m tuiModel) View() string {
+func (m tuiModel) View() tea.View {
 	var b strings.Builder
 
 	b.WriteString("\n")
@@ -425,7 +423,9 @@ func (m tuiModel) View() string {
 	}
 
 	b.WriteString("\n")
-	return b.String()
+	v := tea.NewView(b.String())
+	v.AltScreen = true
+	return v
 }
 
 // cmdForStep dispatches to the right pipeline command for step idx.
