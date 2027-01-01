@@ -122,12 +122,37 @@ bump-models:
 # Bump everything: Go deps, whisper, and models
 bump-all: bump-go-deps bump-whisper bump-models
 
-# Start llama.cpp server on :8080
+# Show environment status: versions, models, servers
+env:
+    #!/usr/bin/env bash
+    echo "=== subgolem env ==="
+    echo "go:       $(go version 2>/dev/null | cut -d' ' -f3 || echo 'not found')"
+    echo "whisper:  {{whisper_version}}"
+    echo "ollama:   $(ollama --version 2>/dev/null || echo 'not installed')"
+    if command -v ollama &>/dev/null && curl -sf http://localhost:11434/v1/models &>/dev/null; then
+        echo "  status: running"
+        echo "  models: $(ollama list 2>/dev/null | tail -n +2 | awk '{print $1}' | paste -sd, -)"
+    else
+        echo "  status: stopped"
+    fi
+    if [ -f data/llama-bin/llama-server ]; then
+        echo "llamacpp: installed"
+        if curl -sf http://localhost:8081/v1/models &>/dev/null; then
+            echo "  status: running on :8081"
+        else
+            echo "  status: stopped"
+        fi
+    else
+        echo "llamacpp: not installed (run just setup-llamacpp)"
+    fi
+    echo "whisper lib: $([ -f {{whisper_lib}} ] && echo 'built' || echo 'not built (run just setup)')"
+
+# Start llama.cpp server on :8081
 llm-server:
     LD_LIBRARY_PATH={{justfile_directory()}}/data/llama-bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
     data/llama-bin/llama-server \
         -m data/models/Qwen3.5-9B-Q4_K_M.gguf \
-        --host 127.0.0.1 --port 8080 --device {{llm_device}} --gpu-layers all \
+        --host 127.0.0.1 --port 8081 --device {{llm_device}} --gpu-layers all \
         --parallel 1 --ctx-size {{llm_ctx_size}} --flash-attn on --ubatch-size 128 \
         --cache-type-k {{llm_k_cache}} --cache-type-v {{llm_v_cache}} \
         --no-mmproj --reasoning off --no-context-shift --sleep-idle-seconds {{llm_idle}}

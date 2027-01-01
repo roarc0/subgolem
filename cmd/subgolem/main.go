@@ -145,7 +145,14 @@ func run(cmd *cobra.Command, args []string) error {
 	inputs := append(flagInputs, args...)
 
 	if len(inputs) == 0 {
-		return fmt.Errorf("input required — use -i <file|dir> or pass paths as arguments")
+		picked, err := runPicker()
+		if err != nil {
+			return fmt.Errorf("file picker: %w", err)
+		}
+		if picked == "" {
+			return nil // user quit picker
+		}
+		inputs = append(inputs, picked)
 	}
 
 	// Expand directories and validate files.
@@ -193,7 +200,7 @@ func run(cmd *cobra.Command, args []string) error {
 	type backendDefaults struct{ url, key, model string }
 	backendPresets := map[string]backendDefaults{
 		"ollama":   {url: "http://localhost:11434/v1", key: "ollama", model: "qwen2.5:7b"},
-		"llamacpp": {url: "http://localhost:8080/v1", key: "none", model: "Qwen3.5-9B-Q4_K_M.gguf"},
+		"llamacpp": {url: "http://localhost:8081/v1", key: "none", model: "Qwen3.5-9B-Q4_K_M.gguf"},
 	}
 	refinerBackend := viper.GetString("llm_refine.backend")
 	if refinerBackend == "" {
@@ -272,10 +279,15 @@ func run(cmd *cobra.Command, args []string) error {
 			WhisperModels:  viper.GetStringMapString("whisper_models"),
 		}
 
-		tty, err := openTTY()
-		if err != nil {
-			return fmt.Errorf("open tty: %w", err)
+		tty, ttyErr := openTTY()
+		if ttyErr != nil {
+			// No terminal — run headless
+			if err := runHeadless(cfg); err != nil {
+				return fmt.Errorf("%s: %w", filepath.Base(inputPath), err)
+			}
+			continue
 		}
+
 		restoreFds := muteCLibOutput()
 		p := tea.NewProgram(newTUIModel(cfg),
 			tea.WithInput(tty),

@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -413,11 +415,11 @@ func (m tuiModel) View() tea.View {
 	}
 
 	if m.done {
-		b.WriteString("\n" + styleGreen.Render("  ✓  Saved subtitles: "+m.cfg.OutputPath) + "\n")
-		if m.cfg.RefinerEnabled {
+		b.WriteString("\n" + styleGreen.Render("  ✓  Saved: "+m.cfg.OutputPath) + "\n")
+		if m.cfg.RefinerEnabled && m.pipe.sourceLang != "" {
 			ext := filepath.Ext(m.cfg.OutputPath)
-			fixedPath := strings.TrimSuffix(m.cfg.OutputPath, ext) + "_fixed" + ext
-			b.WriteString(styleGreen.Render("  ✓  Saved refined:  "+fixedPath) + "\n")
+			srcPath := strings.TrimSuffix(m.cfg.OutputPath, ext) + "." + m.pipe.sourceLang + ext
+			b.WriteString(styleGreen.Render("  ✓  Source: "+srcPath) + "\n")
 		}
 		b.WriteString("\n  Done!\n")
 	}
@@ -426,6 +428,17 @@ func (m tuiModel) View() tea.View {
 	v := tea.NewView(b.String())
 	v.AltScreen = true
 	return v
+}
+
+// llmReachable checks if an OpenAI-compatible server is responding.
+func llmReachable(baseURL string) bool {
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Head(baseURL + "/models")
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode != http.StatusNotFound
 }
 
 // cmdForStep dispatches to the right pipeline command for step idx.
@@ -578,10 +591,15 @@ func (m tuiModel) cmdWrite() tea.Cmd {
 	pipe := m.pipe
 
 	return func() tea.Msg {
-		if err := subtitle.WriteSRT(cfg.OutputPath, pipe.segments); err != nil {
+		outPath := cfg.OutputPath
+		if cfg.RefinerEnabled && pipe.sourceLang != "" {
+			ext := filepath.Ext(cfg.OutputPath)
+			outPath = strings.TrimSuffix(cfg.OutputPath, ext) + "." + pipe.sourceLang + ext
+		}
+		if err := subtitle.WriteSRT(outPath, pipe.segments); err != nil {
 			return stepErrMsg{stepWrite, err}
 		}
-		return stepDoneMsg{stepWrite, cfg.OutputPath}
+		return stepDoneMsg{stepWrite, outPath}
 	}
 }
 
@@ -591,10 +609,45 @@ func (m *tuiModel) cmdRefine() tea.Cmd {
 	rfCh := m.rfCh
 
 	runFn := func() tea.Msg {
+		// Auto-resolve LLM backend: try configured URL, fall back to ollama, skip if nothing works.
+		baseURL, apiKey, model := cfg.RefinerBaseURL, cfg.RefinerAPIKey, cfg.RefinerModel
+		if !llmReachable(baseURL) {
+			// Try starting ollama as fallback
+			if _, err := exec.LookPath("ollama"); err == nil {
+				// Start ollama serve in background if not running
+				if !llmReachable("http://localhost:11434/v1") {
+					cmd := exec.Command("ollama", "serve")
+					detachProcess(cmd)
+					cmd.Start() //nolint:errcheck
+					// Wait up to 10s for ollama to come up
+					for i := 0; i < 20; i++ {
+						time.Sleep(500 * time.Millisecond)
+						if llmReachable("http://localhost:11434/v1") {
+							break
+						}
+					}
+				}
+				if llmReachable("http://localhost:11434/v1") {
+					baseURL = "http://localhost:11434/v1"
+					apiKey = "ollama"
+					if model == "" || strings.HasSuffix(model, ".gguf") {
+						model = "qwen2.5:7b"
+					}
+					// Ensure model is pulled
+					pull := exec.Command("ollama", "pull", model)
+					pull.Run() //nolint:errcheck
+				} else {
+					return stepDoneMsg{stepRefine, "skipped: no LLM server available (install ollama or run just setup-llamacpp && just llm-server)"}
+				}
+			} else {
+				return stepDoneMsg{stepRefine, "skipped: LLM server not reachable at " + baseURL}
+			}
+		}
+
 		rCfg := refine.RefineConfig{
-			BaseURL:      cfg.RefinerBaseURL,
-			APIKey:       cfg.RefinerAPIKey,
-			Model:        cfg.RefinerModel,
+			BaseURL:      baseURL,
+			APIKey:       apiKey,
+			Model:        model,
 			Prompt:       cfg.RefinerPrompt,
 			SourceLang:   pipe.sourceLang,
 			ContextBytes: cfg.ContextBytes,
@@ -611,17 +664,11 @@ func (m *tuiModel) cmdRefine() tea.Cmd {
 			return stepErrMsg{stepRefine, err}
 		}
 
-		ext := filepath.Ext(cfg.OutputPath)
-		outPath := strings.TrimSuffix(cfg.OutputPath, ext) + "_fixed" + ext
-		if ext == "" {
-			outPath = cfg.OutputPath + "_fixed.srt"
-		}
-
-		if err := subtitle.WriteSRT(outPath, refined); err != nil {
+		if err := subtitle.WriteSRT(cfg.OutputPath, refined); err != nil {
 			return stepErrMsg{stepRefine, err}
 		}
 
-		return stepDoneMsg{stepRefine, outPath}
+		return stepDoneMsg{stepRefine, cfg.OutputPath}
 	}
 
 	return tea.Batch(runFn, rfCh.wait())

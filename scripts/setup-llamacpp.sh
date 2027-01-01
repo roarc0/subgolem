@@ -5,7 +5,7 @@ MODEL_DIR="data/models"
 BIN_DIR="data/llama-bin"
 MODEL_FILE="Qwen3.5-9B-Q4_K_M.gguf"
 MODEL_URL="https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/${MODEL_FILE}"
-SERVER_PORT=8080
+SERVER_PORT=8081
 
 echo "================================================="
 echo "🦙 Setting up llama.cpp (prebuilt Vulkan) + Qwen3.5-9B"

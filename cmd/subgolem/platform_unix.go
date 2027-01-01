@@ -4,8 +4,14 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"syscall"
 )
+
+// detachProcess sets the command to run in its own process group (Unix).
+func detachProcess(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+}
 
 // muteCLibOutput redirects stdout and stderr fds to /dev/null for the duration
 // of the TUI so that C library diagnostics (whisper, ggml) don't corrupt the display.
